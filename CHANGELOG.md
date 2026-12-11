@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.3.0
+
+### Changed
+
+- `hashKey`: zero-allocation fast path for primitive keys and flat primitive key arrays.
+
 ## 1.2.0
 
 ### Changed

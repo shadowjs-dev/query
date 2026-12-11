@@ -29,6 +29,16 @@ function isPlainObject(value: object): boolean {
   return proto === Object.prototype || proto === null;
 }
 
+/** Encodes a primitive value, or returns `undefined` for objects/unsupported types. */
+function primitiveText(value: unknown): string | undefined {
+  if (value === null) return "z";
+  if (value === undefined) return "u";
+  if (typeof value === "boolean") return value ? "T" : "F";
+  if (typeof value === "number") return `n${Object.is(value, -0) ? "0" : String(value)};`;
+  if (typeof value === "string") return `s${JSON.stringify(value)};`;
+  return undefined;
+}
+
 /**
  * Canonical text of plain data: object keys sorted, arrays in order, strings JSON-quoted so that
  * separators inside a value cannot collide. Iterative, so nesting depth cannot exhaust the stack.
@@ -39,6 +49,23 @@ function isPlainObject(value: object): boolean {
  * @internal
  */
 export function canonicalText(value: unknown): string {
+  const simple = primitiveText(value);
+  if (simple !== undefined) return simple;
+  // Fast path for flat arrays of primitives (`["todos", 1]`, the 95% query key shape): zero Set/stack allocation.
+  if (Array.isArray(value)) {
+    let flat = "[";
+    let ok = true;
+    for (let i = 0; i < value.length; i += 1) {
+      const part = primitiveText(value[i]);
+      if (part === undefined) {
+        ok = false;
+        break;
+      }
+      if (i > 0) flat += ",";
+      flat += part;
+    }
+    if (ok) return `${flat}]`;
+  }
   const out: string[] = [];
   const stack: Work[] = [{ kind: "value", value }];
   const active = new Set<object>();
@@ -54,17 +81,10 @@ export function canonicalText(value: unknown): string {
       continue;
     }
     const current = work.value;
-    if (current === null) {
-      out.push("z");
-    } else if (current === undefined) {
-      out.push("u");
-    } else if (typeof current === "boolean") {
-      out.push(current ? "T" : "F");
-    } else if (typeof current === "number") {
-      out.push(`n${Object.is(current, -0) ? "0" : String(current)};`);
-    } else if (typeof current === "string") {
-      out.push(`s${JSON.stringify(current)};`);
-    } else if (typeof current === "object") {
+    const prim = primitiveText(current);
+    if (prim !== undefined) {
+      out.push(prim);
+    } else if (typeof current === "object" && current !== null) {
       if (active.has(current)) {
         throw new TypeError("query key: cannot hash a cyclic value");
       }
