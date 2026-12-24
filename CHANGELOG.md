@@ -1,5 +1,12 @@
 # Changelog
 
+## 1.4.0
+
+### Changed
+
+- `hashKey` costs half as much for keys that hold objects or nested arrays. The hash of every key is the same as before (`[KEY-DEPTH-1]` to `[KEY-DEPTH-4]`).
+- Structural sharing of fresh data takes under half the CPU time, `invalidate({ key })` and the other filters about a quarter, and a filter with `exact` looks its query up instead of comparing every one.
+
 ## 1.3.0
 
 ### Changed

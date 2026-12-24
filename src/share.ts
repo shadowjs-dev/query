@@ -15,7 +15,10 @@ interface Pair {
   readonly prev: object;
   readonly next: object;
   state: number;
-  readonly kids: Map<string, Pair>;
+  /** The members that are pairs themselves; most containers hold plain values only. */
+  kids: Map<string, Pair> | undefined;
+  /** The pair of the same `next` with another `prev`: only when one object appears in several places. */
+  readonly sibling: Pair | undefined;
   result: unknown;
 }
 
@@ -40,17 +43,13 @@ function hasOwn(target: object, key: string): boolean {
   return Object.hasOwn(target, key);
 }
 
-function pairFor(pairs: Map<object, Map<object, Pair>>, prev: object, next: object): Pair {
-  let byPrev = pairs.get(next);
-  if (byPrev === undefined) {
-    byPrev = new Map<object, Pair>();
-    pairs.set(next, byPrev);
+function pairFor(pairs: Map<object, Pair>, prev: object, next: object): Pair {
+  const sibling = pairs.get(next);
+  for (let pair = sibling; pair !== undefined; pair = pair.sibling) {
+    if (pair.prev === prev) return pair;
   }
-  let pair = byPrev.get(prev);
-  if (pair === undefined) {
-    pair = { prev, next, state: PENDING, kids: new Map<string, Pair>(), result: undefined };
-    byPrev.set(prev, pair);
-  }
+  const pair: Pair = { prev, next, state: PENDING, kids: undefined, sibling, result: undefined };
+  pairs.set(next, pair);
   return pair;
 }
 
@@ -63,27 +62,29 @@ function finalize(pair: Pair): void {
   // Holes are not keys: `[1]` and `[1, , ]` list the same keys, yet they are different arrays.
   if (Array.isArray(pair.next) && Array.isArray(pair.prev) && pair.next.length !== pair.prev.length)
     changed = true;
-  const values: Array<readonly [string, unknown]> = [];
-  for (const key of keys) {
-    const kid = pair.kids.get(key);
-    const value = kid === undefined ? next[key] : kid.result;
-    if (!hasOwn(prev, key) || !Object.is(prev[key], value)) changed = true;
-    values.push([key, value]);
-  }
+  const memberOf = (key: string): unknown => {
+    const kid = pair.kids?.get(key);
+    return kid === undefined ? next[key] : kid.result;
+  };
+  if (!changed)
+    changed = keys.some((key) => !hasOwn(prev, key) || !Object.is(prev[key], memberOf(key)));
   if (!changed) {
     pair.result = pair.prev;
     return;
   }
   const out: Record<string, unknown> | unknown[] = Array.isArray(pair.next) ? [] : {};
   if (Array.isArray(out) && Array.isArray(pair.next)) out.length = pair.next.length;
-  // defineProperty, not assignment: a key named "__proto__" is data, not a prototype write.
-  for (const [key, value] of values) {
-    Object.defineProperty(out, key, {
-      value,
-      enumerable: true,
-      writable: true,
-      configurable: true,
-    });
+  for (const key of keys) {
+    const value = memberOf(key);
+    // A name that objects inherit ("__proto__", "toString") is defined, not assigned: here it is data.
+    if (key in out) {
+      Object.defineProperty(out, key, {
+        value,
+        enumerable: true,
+        writable: true,
+        configurable: true,
+      });
+    } else (out as Record<string, unknown>)[key] = value;
   }
   pair.result = out;
 }
@@ -107,7 +108,7 @@ export function structuralShare<T>(prev: unknown, next: T): T {
   if (!isContainer(prev) || !isContainer(next) || Array.isArray(prev) !== Array.isArray(next)) {
     return next;
   }
-  const pairs = new Map<object, Map<object, Pair>>();
+  const pairs = new Map<object, Pair>();
   const root = pairFor(pairs, prev, next);
   const stack: Frame[] = [{ pair: root, expanded: false }];
   while (stack.length > 0) {
@@ -134,6 +135,7 @@ export function structuralShare<T>(prev: unknown, next: T): T {
         if (child.state === VISITING) {
           throw new TypeError("structuralShare: cannot compare a cyclic value");
         }
+        pair.kids ??= new Map<string, Pair>();
         pair.kids.set(key, child);
         if (child.state === PENDING) stack.push({ pair: child, expanded: false });
       }

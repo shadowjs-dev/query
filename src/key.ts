@@ -19,12 +19,7 @@
  */
 export type QueryKey = readonly unknown[];
 
-type Work =
-  | { readonly kind: "value"; readonly value: unknown }
-  | { readonly kind: "text"; readonly text: string }
-  | { readonly kind: "exit"; readonly container: object };
-
-function isPlainObject(value: object): boolean {
+function isPlainObject(value: unknown): boolean {
   const proto: unknown = Object.getPrototypeOf(value);
   return proto === Object.prototype || proto === null;
 }
@@ -39,6 +34,65 @@ function primitiveText(value: unknown): string | undefined {
   return undefined;
 }
 
+/** The general walk: iterative, so nesting depth cannot exhaust the call stack. It also refuses what is not plain data. */
+function walkText(value: unknown): string {
+  let text = "";
+  // What is still to write, last first. A container puts its end here before its members, and stays in `inside` until then.
+  const rest: (() => void)[] = [];
+  const inside = new Set<unknown>();
+  const visit = (current: unknown): void => {
+    const simple = primitiveText(current);
+    if (simple !== undefined) {
+      text += simple;
+      return;
+    }
+    if (typeof current !== "object")
+      throw new TypeError(`query key: cannot hash a ${typeof current} value`);
+    if (inside.has(current)) throw new TypeError("query key: cannot hash a cyclic value");
+    const list = Array.isArray(current);
+    if (!(list || isPlainObject(current)))
+      throw new TypeError("query key: cannot hash a non-plain object (use plain data)");
+    const keys = list ? current : Object.keys(current as object).sort();
+    inside.add(current);
+    text += list ? "[" : "{";
+    rest.push(() => {
+      inside.delete(current);
+      text += list ? "]" : "}";
+    });
+    for (let index = keys.length - 1; index >= 0; index -= 1) {
+      const key = list ? index : (keys[index] as string);
+      rest.push(() => {
+        if (index > 0) text += ",";
+        if (!list) text += `${JSON.stringify(key)}:`;
+        visit((current as Record<string | number, unknown>)[key]);
+      });
+    }
+  };
+  visit(value);
+  for (let next = rest.pop(); next !== undefined; next = rest.pop()) next();
+  return text;
+}
+
+/**
+ * Writes the outer `depth` levels directly, which is all of most keys, and hands what is deeper to the walk (a cycle is
+ * deeper than any limit), as it does anything that is not plain data.
+ */
+function textOf(value: unknown, depth: number): string {
+  const simple = primitiveText(value);
+  if (simple !== undefined) return simple;
+  const list = Array.isArray(value);
+  if (depth === 0 || !(list || isPlainObject(value))) return walkText(value);
+  const keys = list ? value : Object.keys(value as object).sort();
+  let text = "";
+  for (let index = 0; index < keys.length; index += 1) {
+    const key = list ? index : (keys[index] as string);
+    if (index > 0) text += ",";
+    if (!list) text += `${JSON.stringify(key)}:`;
+    text += textOf((value as Record<string | number, unknown>)[key], depth - 1);
+  }
+  return list ? `[${text}]` : `{${text}}`;
+}
+
 /**
  * Canonical text of plain data: object keys sorted, arrays in order, strings JSON-quoted so that
  * separators inside a value cannot collide. Iterative, so nesting depth cannot exhaust the stack.
@@ -49,77 +103,7 @@ function primitiveText(value: unknown): string | undefined {
  * @internal
  */
 export function canonicalText(value: unknown): string {
-  const simple = primitiveText(value);
-  if (simple !== undefined) return simple;
-  // Fast path for flat arrays of primitives (`["todos", 1]`, the 95% query key shape): zero Set/stack allocation.
-  if (Array.isArray(value)) {
-    let flat = "[";
-    let ok = true;
-    for (let i = 0; i < value.length; i += 1) {
-      const part = primitiveText(value[i]);
-      if (part === undefined) {
-        ok = false;
-        break;
-      }
-      if (i > 0) flat += ",";
-      flat += part;
-    }
-    if (ok) return `${flat}]`;
-  }
-  const out: string[] = [];
-  const stack: Work[] = [{ kind: "value", value }];
-  const active = new Set<object>();
-  while (stack.length > 0) {
-    const work = stack.pop();
-    if (work === undefined) break;
-    if (work.kind === "text") {
-      out.push(work.text);
-      continue;
-    }
-    if (work.kind === "exit") {
-      active.delete(work.container);
-      continue;
-    }
-    const current = work.value;
-    const prim = primitiveText(current);
-    if (prim !== undefined) {
-      out.push(prim);
-    } else if (typeof current === "object" && current !== null) {
-      if (active.has(current)) {
-        throw new TypeError("query key: cannot hash a cyclic value");
-      }
-      if (Array.isArray(current)) {
-        active.add(current);
-        stack.push({ kind: "exit", container: current });
-        stack.push({ kind: "text", text: "]" });
-        for (let index = current.length - 1; index >= 0; index -= 1) {
-          if (index < current.length - 1) stack.push({ kind: "text", text: "," });
-          stack.push({ kind: "value", value: current[index] });
-        }
-        out.push("[");
-      } else {
-        if (!isPlainObject(current)) {
-          throw new TypeError("query key: cannot hash a non-plain object (use plain data)");
-        }
-        const record = current as Record<string, unknown>;
-        const keys = Object.keys(record).sort();
-        active.add(current);
-        stack.push({ kind: "exit", container: current });
-        stack.push({ kind: "text", text: "}" });
-        for (let index = keys.length - 1; index >= 0; index -= 1) {
-          const key = keys[index];
-          if (key === undefined) continue;
-          stack.push({ kind: "value", value: record[key] });
-          stack.push({ kind: "text", text: `${JSON.stringify(key)}:` });
-          if (index > 0) stack.push({ kind: "text", text: "," });
-        }
-        out.push("{");
-      }
-    } else {
-      throw new TypeError(`query key: cannot hash a ${typeof current} value`);
-    }
-  }
-  return out.join("");
+  return textOf(value, 4);
 }
 
 /**
@@ -155,9 +139,32 @@ export function hashKey(key: QueryKey): string {
  * @internal
  */
 export function matchesKeyPrefix(filter: QueryKey, key: QueryKey): boolean {
-  if (filter.length > key.length) return false;
-  for (let index = 0; index < filter.length; index += 1) {
-    if (canonicalText(filter[index]) !== canonicalText(key[index])) return false;
-  }
-  return true;
+  return prefixMatcher(filter)(key);
+}
+
+/**
+ * {@link matchesKeyPrefix} for one filter and many keys: the text of a filter element is made once, when a key first
+ * needs it.
+ *
+ * @param filter The prefix.
+ * @returns The test of a key.
+ * @internal
+ */
+export function prefixMatcher(filter: QueryKey): (key: QueryKey) => boolean {
+  const texts: string[] = [];
+  return (key) => {
+    if (filter.length > key.length) return false;
+    for (let index = 0; index < filter.length; index += 1) {
+      const wanted = filter[index];
+      const found = key[index];
+      // Two strings have the same canonical text exactly when they are the same string.
+      if (typeof wanted === "string" && typeof found === "string") {
+        if (wanted !== found) return false;
+        continue;
+      }
+      texts[index] ??= canonicalText(wanted);
+      if (texts[index] !== canonicalText(found)) return false;
+    }
+    return true;
+  };
 }

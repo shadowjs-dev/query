@@ -2,7 +2,7 @@ import { type Accessor, untrack, useSignal } from "@shadow-js/core";
 import { useQueryClient } from "./context";
 import { withRetries } from "./internal/core";
 import { coreOf } from "./internal/registry";
-import { matchesKeyPrefix } from "./key";
+import { prefixMatcher } from "./key";
 import type {
   MutationOptions,
   MutationResult,
@@ -200,13 +200,14 @@ export function useMutationState(
   options: MutationStateOptions = {},
 ): Accessor<readonly MutationState[]> {
   const core = coreOf(options.client ?? useQueryClient());
-  return () =>
-    core.mutations.list().filter((record) => {
+  return () => {
+    const sameKey =
+      options.mutationKey === undefined ? undefined : prefixMatcher(options.mutationKey);
+    return core.mutations.list().filter((record) => {
       if (options.status !== undefined && record.status !== options.status) return false;
-      if (options.mutationKey !== undefined) {
-        if (record.mutationKey === undefined) return false;
-        if (!matchesKeyPrefix(options.mutationKey, record.mutationKey)) return false;
-      }
-      return true;
+      return (
+        sameKey === undefined || (record.mutationKey !== undefined && sameKey(record.mutationKey))
+      );
     });
+  };
 }

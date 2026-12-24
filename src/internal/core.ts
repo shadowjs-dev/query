@@ -20,7 +20,7 @@ import {
   type SignalNode,
   writeSignal,
 } from "@shadow-js/core/extend";
-import { hashKey, matchesKeyPrefix, type QueryKey } from "../key";
+import { hashKey, prefixMatcher, type QueryKey } from "../key";
 import { jsonProblem } from "../serial";
 import { structuralShare } from "../share";
 import type {
@@ -670,23 +670,25 @@ export function createCore(options: QueryClientOptions): Core {
     };
   };
 
-  const matches = (entry: QueryEntry, filter: QueryFilter | undefined): boolean => {
-    if (filter === undefined) return true;
-    if (filter.key !== undefined) {
-      const sameKey =
-        filter.exact === true
-          ? entry.hash === hashKey(filter.key)
-          : matchesKeyPrefix(filter.key, entry.key);
-      if (!sameKey) return false;
-    }
+  const matches = (entry: QueryEntry, filter: QueryFilter): boolean => {
     if (filter.type === "active" && entry.observers === 0) return false;
     if (filter.type === "inactive" && entry.observers > 0) return false;
     if (filter.predicate !== undefined && !filter.predicate(toInfo(entry))) return false;
     return true;
   };
 
-  const select = (filter: QueryFilter | undefined): QueryEntry[] =>
-    [...queries.values()].filter((entry) => matches(entry, filter));
+  const select = (filter: QueryFilter | undefined): QueryEntry[] => {
+    const entries = [...queries.values()];
+    if (filter === undefined || entries.length === 0) return entries;
+    const { key } = filter;
+    if (key === undefined) return entries.filter((entry) => matches(entry, filter));
+    if (filter.exact === true) {
+      const entry = queries.get(hashKey(key));
+      return entry !== undefined && matches(entry, filter) ? [entry] : [];
+    }
+    const sameKey = prefixMatcher(key);
+    return entries.filter((entry) => sameKey(entry.key) && matches(entry, filter));
+  };
 
   const unpin = (entry: QueryEntry): void => {
     entry.observers -= 1;
